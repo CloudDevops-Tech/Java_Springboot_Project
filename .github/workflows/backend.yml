@@ -8,12 +8,13 @@ on:
 jobs:
   build-deploy:
     runs-on: ubuntu-latest
+
     steps:
       # 1️⃣ Checkout code
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2️⃣ Prepare EC2 (install Java, Maven, Git)
+      # 2️⃣ Prepare EC2 (install dependencies)
       - name: Prepare EC2
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -22,9 +23,10 @@ jobs:
           key: ${{ secrets.EC2_KEY }}
           script: |
             set -e
-            sudo yum install -y git maven java-17-amazon-corretto -y
+            sudo yum update -y
+            sudo yum install -y git maven java-17-amazon-corretto
 
-      # 3️⃣ Clone or pull repo on EC2
+      # 3️⃣ Clone or Pull Repo
       - name: Clone / Pull Repository
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -36,18 +38,22 @@ jobs:
             APP_DIR=/home/ec2-user/app
             REPO_NAME=Java-springboot-project
             REPO_URL=https://github.com/CloudTechDevOps/Java-springboot-project.git
+
             mkdir -p $APP_DIR
             cd $APP_DIR
+
             if [ -d "$REPO_NAME/.git" ]; then
+              echo "Repo exists, pulling latest code..."
               cd $REPO_NAME
               git reset --hard
               git pull origin main
             else
+              echo "Cloning fresh repo..."
               git clone $REPO_URL
               cd $REPO_NAME
             fi
 
-      # 4️⃣ Build Maven app
+      # 4️⃣ Build Maven App
       - name: Build Maven Application
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -57,33 +63,35 @@ jobs:
           script: |
             set -e
             cd /home/ec2-user/app/Java-springboot-project/backend
-            mvn clean package -DskipTests -U
+            mvn clean package -DskipTests
 
-      # 5️⃣ Stop old application safely
+      # 5️⃣ Stop Old App
       - name: Stop Old Application
         uses: appleboy/ssh-action@v1.1.0
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ec2-user
           key: ${{ secrets.EC2_KEY }}
-          script_stop: false
           script: |
-            PIDS=$(pgrep -f "java.*datastore-0.0.7.jar"  true)
+            echo "Checking for running app..."
+            PIDS=$(pgrep -f "datastore-0.0.7.jar")
+
             if [ -n "$PIDS" ]; then
-              echo "Stopping application PIDs: $PIDS"
-              kill $PIDS  true
+              echo "Stopping PIDs: $PIDS"
+              kill $PIDS
               sleep 5
+
               for PID in $PIDS; do
                 if ps -p $PID > /dev/null; then
-                  echo "Force killing PID $PID"
-                  kill -9 $PID  true
+                  echo "Force killing $PID"
+                  kill -9 $PID
                 fi
               done
             else
-              echo "No running application found"
+              echo "No running app found"
             fi
 
-      # 6️⃣ Start new application
+      # 6️⃣ Start New App
       - name: Start Application
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -92,10 +100,15 @@ jobs:
           key: ${{ secrets.EC2_KEY }}
           script: |
             set -e
+
             LOG_DIR=/var/log/app
             sudo mkdir -p $LOG_DIR
             sudo chown ec2-user:ec2-user $LOG_DIR
+
             cd /home/ec2-user/app/Java-springboot-project/backend/target
+
+            echo "Starting application..."
+
             nohup env \
               MYSQL_HOST=${{ secrets.DB_HOST }} \
               MYSQL_PORT=3306 \
@@ -106,7 +119,7 @@ jobs:
               --server.port=8084 \
               > $LOG_DIR/nohup.out 2>&1 &
 
-      # 7️⃣ Wait for app startup
+      # 7️⃣ Wait for App
       - name: Wait for App Startup
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -114,10 +127,11 @@ jobs:
           username: ec2-user
           key: ${{ secrets.EC2_KEY }}
           script: |
-            echo "Waiting 15 seconds for application to start..."
-            sleep 15
-      # 8️⃣ Verify DB connectivity via actuator
-      - name: Verify DB Connection
+            echo "Waiting for app startup..."
+            sleep 20
+
+      # 8️⃣ Verify Application Health
+      - name: Verify Application
         uses: appleboy/ssh-action@v1.1.0
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -125,26 +139,24 @@ jobs:
           key: ${{ secrets.EC2_KEY }}
           script: |
             set -e
+
             HEALTH=$(curl -s http://localhost:8084/actuator/health)
-            echo "Health endpoint response: $HEALTH"
-      
-            # Check only app status
+            echo "Health Response: $HEALTH"
+
             if [[ "$HEALTH" != *'"status":"UP"'* ]]; then
-              echo "❌ Application not UP!"
+              echo "❌ Application is NOT UP"
               exit 1
             fi
-      
-            # Optional DB check (non-blocking)
+
+            echo "✅ Application is UP"
+
             if [[ "$HEALTH" == *'"db"'* ]]; then
+              echo "Checking DB..."
               if [[ "$HEALTH" != *'"status":"UP"'* ]]; then
-                echo "❌ DB not UP!"
+                echo "❌ DB not UP"
                 exit 1
               fi
               echo "✅ DB is UP"
             else
-              echo "⚠️ DB health not exposed, skipping check"
+              echo "⚠️ DB health not exposed"
             fi
-      
-            echo "✅ Application is UP"
-      
-            echo "✅ Application and DB are UP"

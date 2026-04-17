@@ -14,7 +14,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2️⃣ Prepare EC2 (install dependencies)
+      # 2️⃣ Prepare EC2
       - name: Prepare EC2
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -35,6 +35,7 @@ jobs:
           key: ${{ secrets.EC2_KEY }}
           script: |
             set -e
+
             APP_DIR=/home/ec2-user/app
             REPO_NAME=Java-springboot-project
             REPO_URL=https://github.com/CloudTechDevOps/Java-springboot-project.git
@@ -65,33 +66,38 @@ jobs:
             cd /home/ec2-user/app/Java-springboot-project/backend
             mvn clean package -DskipTests
 
-      # 5️⃣ Stop Old App
+      # 5️⃣ Stop Old Application (FIXED)
       - name: Stop Old Application
         uses: appleboy/ssh-action@v1.1.0
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ec2-user
           key: ${{ secrets.EC2_KEY }}
+          script_stop: false
           script: |
             echo "Checking for running app..."
+
             PIDS=$(pgrep -f "datastore-0.0.7.jar")
 
             if [ -n "$PIDS" ]; then
               echo "Stopping PIDs: $PIDS"
-              kill $PIDS
+
+              kill $PIDS || true
               sleep 5
 
               for PID in $PIDS; do
                 if ps -p $PID > /dev/null; then
                   echo "Force killing $PID"
-                  kill -9 $PID
+                  kill -9 $PID || true
                 fi
               done
             else
               echo "No running app found"
             fi
 
-      # 6️⃣ Start New App
+            echo "✅ Old application stopped"
+
+      # 6️⃣ Start Application
       - name: Start Application
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -130,7 +136,7 @@ jobs:
             echo "Waiting for app startup..."
             sleep 20
 
-      # 8️⃣ Verify Application Health
+      # 8️⃣ Verify Application + DB
       - name: Verify Application
         uses: appleboy/ssh-action@v1.1.0
         with:
@@ -152,11 +158,15 @@ jobs:
 
             if [[ "$HEALTH" == *'"db"'* ]]; then
               echo "Checking DB..."
+
               if [[ "$HEALTH" != *'"status":"UP"'* ]]; then
                 echo "❌ DB not UP"
                 exit 1
               fi
+
               echo "✅ DB is UP"
+              echo "✅ Application and DB are UP"
+
             else
-              echo "⚠️ DB health not exposed"
+              echo "⚠️ DB health not exposed, skipping DB check"
             fi

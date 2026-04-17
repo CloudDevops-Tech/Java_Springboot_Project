@@ -66,36 +66,42 @@ jobs:
             cd /home/ec2-user/app/Java-springboot-project/backend
             mvn clean package -DskipTests
 
-      # 5️⃣ Stop Old Application (FIXED)
+      # 5️⃣ Stop Old Application (FINAL FIX)
       - name: Stop Old Application
         uses: appleboy/ssh-action@v1.1.0
+        continue-on-error: true
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ec2-user
           key: ${{ secrets.EC2_KEY }}
-          script_stop: false
           script: |
             echo "Checking for running app..."
 
-            PIDS=$(pgrep -f "datastore-0.0.7.jar")
+            PIDS=$(pgrep -f "datastore-0.0.7.jar" || true)
 
-            if [ -n "$PIDS" ]; then
-              echo "Stopping PIDs: $PIDS"
-
-              kill $PIDS || true
-              sleep 5
-
-              for PID in $PIDS; do
-                if ps -p $PID > /dev/null; then
-                  echo "Force killing $PID"
-                  kill -9 $PID || true
-                fi
-              done
-            else
+            if [ -z "$PIDS" ]; then
               echo "No running app found"
+              exit 0
             fi
 
-            echo "✅ Old application stopped"
+            echo "Stopping PIDs: $PIDS"
+
+            for PID in $PIDS; do
+              echo "Stopping PID $PID"
+              kill -15 $PID 2>/dev/null || true
+            done
+
+            sleep 5
+
+            for PID in $PIDS; do
+              if ps -p $PID > /dev/null 2>&1; then
+                echo "Force killing PID $PID"
+                kill -9 $PID 2>/dev/null || true
+              fi
+            done
+
+            echo "✅ Old application stopped safely"
+            exit 0
 
       # 6️⃣ Start Application
       - name: Start Application
@@ -166,7 +172,6 @@ jobs:
 
               echo "✅ DB is UP"
               echo "✅ Application and DB are UP"
-
             else
               echo "⚠️ DB health not exposed, skipping DB check"
             fi
